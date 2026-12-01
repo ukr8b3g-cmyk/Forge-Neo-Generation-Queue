@@ -5,13 +5,40 @@
     // getRandomValues also works on HTTP LAN origins; randomUUID requires HTTPS.
     const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
         byte => byte.toString(16).padStart(2, "0")).join("");
+    const locks = window.navigator?.locks;
+    const navigation = window.performance?.getEntriesByType?.("navigation")[0];
+    const newIdentity = () => {
+        token = uuid();
+        try { sessionStorage.setItem("forge_generation_queue_client", token); } catch (_) {}
+    };
     try {
         token = sessionStorage.getItem("forge_generation_queue_client");
-        if (!/^[a-f0-9]{32}$/.test(token || "")) {
-            token = uuid();
-            sessionStorage.setItem("forge_generation_queue_client", token);
-        }
-    } catch (_) { token = uuid(); }
+    } catch (_) {}
+    // HTTP LAN pages lack Web Locks. Only reloads can safely adopt a copied ID there.
+    if (!/^[a-f0-9]{32}$/.test(token || "") || (!locks && navigation && navigation.type !== "reload")) newIdentity();
+    let identityReady = null;
+    if (locks) {
+        // Duplicated tabs can inherit sessionStorage and even their navigation history.
+        // Claim ownership before sending the first poll or reservation.
+        identityReady = new Promise(resolve => {
+            const claim = () => locks.request("forge-generation-queue:" + token, {ifAvailable: true}, lock => {
+                if (!lock) {
+                    newIdentity();
+                    return claim();
+                }
+                identityReady = null;
+                resolve();
+                return new Promise(release => window.addEventListener("pagehide", event => {
+                    if (!event.persisted) release();
+                }));
+            });
+            claim().catch(() => {
+                if (navigation?.type !== "reload") newIdentity();
+                identityReady = null;
+                resolve();
+            });
+        });
+    }
     let state = {rows: [], busy: false, ready: false};
     let ack = 0;
     let inFlight = 0;
@@ -26,13 +53,14 @@
     let connectionError = "";
     let pollId = null;
     let retryAt = 0;
+    let idlePollAt = 0;
     let failures = 0;
     let sendingUntil = 0;
     let sendingAfter = 0;
     const optionsWaiters = new Set();
     const commands = [];
     const el = id => gradioApp().getElementById(id);
-    const enabled = () => !!opts.forge_generation_queue_enabled;
+    const enabled = () => !state.unavailable && !!opts.forge_generation_queue_enabled;
     // Do not fall back to navigator.language: an unset WebUI locale means English.
     const japanese = () => /^(?:ja(?:$|[-_ (])|japanese(?:$|[-_ (])|日本語)/i.test(String(opts.localization || "").trim());
     const t = (en, ja) => japanese() ? ja : en;
@@ -115,12 +143,18 @@
         const generate = el("txt2img_generate");
         generate?.setAttribute("aria-busy", running || sending || connecting || loadingOptions ? "true" : "false");
         paintCurrentInterrupt(generate, mode && running);
-        const visible = ownBusy || sending || failed || error || connectionError || connecting || loadingOptions;
+        const visible = state.unavailable ? !!opts.forge_generation_queue_enabled :
+            ownBusy || sending || failed || error || connectionError || connecting || loadingOptions;
         panel.style.setProperty("display", visible ? "flex" : "none", "important");
         const content = el("fq_content");
         const view = JSON.stringify([state.rows, state.ready, enabled(), error, connectionError, japanese(), sending, connecting, loadingOptions, commands]);
         if (!content || lastView === view) return;
         lastView = view;
+        content.classList.toggle("fq-unavailable", !!state.unavailable);
+        if (state.unavailable) {
+            content.textContent = visible ? error : "";
+            return;
+        }
         const expanded = (ownBusy || failed) && (content.querySelector("details")?.open || false);
         content.replaceChildren();
         if (!visible) return;
@@ -222,6 +256,7 @@
     }
     function tick() {
         paint();
+        if (state.unavailable) return;
         if (enabled()) stopRepeat();
         // Gradio's load event starts the first request after its event system is ready.
         if (!pollStarted) return;
@@ -233,6 +268,8 @@
             return;
         }
         if (Date.now() < retryAt) return;
+        if (Date.now() < idlePollAt && enabled() && !statusDirty && !earlyRefreshPending &&
+                !commands.length && Date.now() >= sendingUntil) return;
         const poll = el("fq_poll");
         if (poll) { inFlight = Date.now(); poll.click(); }
     }
@@ -256,11 +293,12 @@
             const dispatch = () => {
                 if (!enabled() && !state.busy) return submit(...args);
                 stopRepeat();
-                return send(values);
+                return identityReady ? identityReady.then(() => send(values)) : send(values);
             };
             return optionsReady ? dispatch() : waitForOptions().then(dispatch);
         },
         pollArgs() {
+            if (identityReady) return identityReady.then(() => this.pollArgs());
             const waitFor = !statusDirty && !earlyRefreshPending && !commands.length ? resultJob()?.id : null;
             pollStarted = true;
             inFlight = Date.now();
@@ -297,6 +335,8 @@
             failures = 0;
             retryAt = 0;
             error = state.message || "";
+            idlePollAt = state.ready && state.enabled && !state.busy && !state.result_seq &&
+                !error && !(state.rows || []).some(isActive) ? Date.now() + 5000 : 0;
             if ((state.rows || []).some(row => row.number > sendingAfter)) sendingUntil = 0;
             if (commands[0] && state.command_id === commands[0].command_id) commands.shift();
             ack = state.result_seq || ack;
@@ -336,5 +376,9 @@
         tick();
         setInterval(tick, 750);
     });
-    onOptionsChanged(tick);
+    onOptionsChanged(() => {
+        idlePollAt = 0;
+        if (state.unavailable) lastView = "";
+        tick();
+    });
 })();

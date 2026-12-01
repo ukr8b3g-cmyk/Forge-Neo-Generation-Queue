@@ -1,5 +1,16 @@
 # Changelog / 変更履歴
 
+## Unreleased / 未リリース
+
+- Reuse saved gallery images on delivery and retry. Release acknowledged images and expire idle results.
+- Isolate reservations in tabs opened from another tab, slow polling while idle, and show a startup diagnostic when the host event is unsupported.
+- 保存済み画像をギャラリーで再利用し、受信確認後や保持期限を過ぎた画像を解放します。別タブの予約を分け、待機中の通信を減らしました。非対応の生成イベントでは起動ログの確認を案内します。
+
+## 0.4.1 — 2026-11-26
+
+- Wake the gallery status request on completion. Regression tests cover ordered delivery and acknowledgement.
+- 予約の完了時にギャラリーを更新します。Forge Neoの実GPUで、A・B・Cの生成順と表示順を確認しました。
+
 ## 0.4.0 — 2026-11-25
 
 - Add an **×** at the right edge of **Generate** while a queued job is running. It interrupts that job and leaves later reservations in order. The main button stays available for new submissions.

@@ -10,6 +10,17 @@ ACTIVE = ("pending", "waiting", "running")
 RESULT_TTL = 30 * 60
 
 
+def copy_result(value):
+    """Gradio edits output containers. Keep image objects and their saved paths."""
+    if isinstance(value, dict):
+        return {key: copy_result(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [copy_result(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(copy_result(item) for item in value)
+    return value
+
+
 @dataclass
 class Job:
     id: str
@@ -128,8 +139,8 @@ class GenerationQueue:
                 del self.latest[owner]
                 seq, result = 0, None
             # Gradio mutates update dictionaries during postprocessing; don't expose originals.
-            result = deepcopy(result) if result is not None and seq > acknowledged else None
-            return dict(rows=rows, busy=bool(self._active_count()), result_seq=seq), result
+            state = dict(rows=rows, busy=bool(self._active_count()), result_seq=seq)
+        return state, copy_result(result)
 
     def close(self):
         with self.cv:
@@ -152,7 +163,9 @@ class GenerationQueue:
                     if job is not None:
                         job.state = "waiting"
                         break
-                    self.cv.wait()
+                    self._expire_results()
+                    deadline = min((entry[2] for entry in self.latest.values()), default=None)
+                    self.cv.wait(None if deadline is None else max(0, deadline - monotonic()))
             result = None
             failure = None
             try:
@@ -175,6 +188,7 @@ class GenerationQueue:
                 if result is not None:
                     self.latest[job.owner] = (job.number, result, monotonic() + RESULT_TTL)
                     self.latest.move_to_end(job.owner)
+                    del result
                 self._expire_results()
                 self._trim()
                 self.cv.notify_all()

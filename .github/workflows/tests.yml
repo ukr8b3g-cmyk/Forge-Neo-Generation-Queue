@@ -1,0 +1,14 @@
+name: Queue tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -p 'test_queue.py' -v
+      - run: node --check javascript/generation_queue.js
+      - run: node --test tests/test_client.cjs

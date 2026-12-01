@@ -39,7 +39,13 @@ def reset_ui():
 
 
 def poll_pending(payload, request: gr.Request):
-    return json.dumps(dict(ready=False, message=translate("Could not connect the generation queue. Check the Forge startup log.")))
+    try:
+        poll_id = json.loads(payload).get("poll_id")
+    except (ValueError, TypeError, AttributeError):
+        poll_id = None
+    unavailable = ui.get("unavailable", False)
+    message = translate("Could not connect the generation queue. Check the Forge startup log.") if unavailable else ""
+    return json.dumps(dict(ready=False, unavailable=unavailable, message=message, poll_id=poll_id))
 
 
 def build_panel():
@@ -54,7 +60,7 @@ def build_panel():
         demo = gr.context.Context.root_block
         poll_args = dict(fn=poll_pending, inputs=[ui["request"]], outputs=[ui["status"]],
                          queue=False, show_progress="hidden", api_name=False)
-        poll_js = "() => [window.forgeGenerationQueue.pollArgs()]"
+        poll_js = "async () => [await window.forgeGenerationQueue.pollArgs()]"
         done_js = "value => {window.forgeGenerationQueue.pollFinished(value); return [];}"
         if legacy_gradio:
             for bind in (demo.load, ui["poll"].click):
@@ -161,6 +167,7 @@ def install(demo, app):
             or any(len(fn.outputs) != output_count or (dep["js"] if dep else fn.js) != "submit"
                    for fn, dep in candidates)):
         print("[Generation Queue] Unsupported txt2img event contract; native Generate unchanged.")
+        ui["unavailable"] = True
         return
     components = {getattr(block, "elem_id", None): block for block in demo.blocks.values()}
     if legacy_gradio:
@@ -176,6 +183,7 @@ def install(demo, app):
         model_ids = ("setting_sd_model_checkpoint", "setting_sd_modules", "forge_ui_dtype")
         if any(key not in components for key in model_ids):
             print("[Generation Queue] Model selection inputs unavailable; native Generate unchanged.")
+            ui["unavailable"] = True
             return
         from modules_forge import main_entry
         job_settings = install_job_settings(shared, main_entry, sd_models)

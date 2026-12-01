@@ -32,6 +32,7 @@
 #txt2img_generate_box > #fq_interrupt_current:disabled { background: #345c49; color: #c3d3ca; cursor: default; }
 #fq_content { position: relative; display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; height: 22px; }
 #fq_content details { min-width: 0; }
+#fq_content.fq-unavailable { height: auto; color: var(--error-text-color, #c97b18); overflow-wrap: anywhere; }
 #fq_content .fq-heading { box-sizing: border-box; height: 22px; max-width: 100%; padding: 2px 7px; border: 1px solid #4f7da8; border-radius: 4px; background: #1e3a5f; color: #f1f5f9; font-size: 13px; line-height: 16px; font-weight: 600; cursor: pointer; white-space: nowrap; list-style-position: inside; overflow: hidden; text-overflow: ellipsis; }
 #fq_content .fq-heading:hover { background: #294e78; }
 #fq_content .fq-heading:focus-visible { outline: 2px solid #93c5fd; outline-offset: 0; }

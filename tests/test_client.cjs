@@ -37,7 +37,7 @@ test('OFF native submit does not receive appended model inputs', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(result)), ['task(native)', 'prompt', 'model B', [], 'Automatic']);
 });
 
-function client({stored = null, storageDenied = false, nodes = {},
+function client({stored = null, storageDenied = false, navigationType = 'navigate', locks, nodes = {},
     options = {forge_generation_queue_enabled: true}, load = true} = {}) {
     let interval;
     let intervalMs;
@@ -55,6 +55,9 @@ function client({stored = null, storageDenied = false, nodes = {},
             setItem(key, value) { stored = value; },
         },
         Date: {now: () => clock},
+        performance: {getEntriesByType: () => [{type: navigationType}]},
+        navigator: {locks},
+        addEventListener() {},
         opts: {...options},
         gradioApp: () => ({getElementById: id => nodes[id] || (id === 'fq_poll' ? {click() {
             polls++;
@@ -102,7 +105,7 @@ test('denied session storage still allows submission', () => {
 
 test('same-tab reload reuses client identity', () => {
     const first = client();
-    const next = client({stored: first.stored()});
+    const next = client({stored: first.stored(), navigationType: 'reload'});
     assert.equal(next.stored(), first.stored());
     assert.equal(JSON.parse(first.api.pollArgs()).token, JSON.parse(next.api.pollArgs()).token);
 });
@@ -112,6 +115,58 @@ test('OFF uses native submission when the queue is idle', () => {
     context.opts.forge_generation_queue_enabled = false;
     api.receive(JSON.stringify({ready: true, rows: [], busy: false}));
     assert.deepEqual(Array.from(api.submit('task', 'prompt')), ['native', 'task', 'prompt']);
+});
+
+test('an opener child gets its own queue and reconnects to it after reload', () => {
+    const parent = client();
+    const child = client({stored: parent.stored()});
+    assert.notEqual(child.lastRequest().token, parent.lastRequest().token);
+    const refreshed = client({stored: child.stored(), navigationType: 'reload'});
+    assert.equal(refreshed.lastRequest().token, child.lastRequest().token);
+});
+
+test('confirmed unavailable stops retries and leaves Generate native', () => {
+    const c = client();
+    c.api.pollFinished(JSON.stringify({...c.lastRequest(), ready: false, unavailable: true, message: 'Check the startup log.'}));
+    c.advance(30000); c.tick();
+    assert.equal(c.polls(), 0);
+    assert.equal(c.api.submit('task', 'prompt')[0], 'native');
+});
+
+test('a copied reload identity must acquire its own lock before submitting or polling', async () => {
+    const held = new Set();
+    const locks = {async request(name, options, callback) {
+        await Promise.resolve();
+        if (held.has(name)) return callback(null);
+        held.add(name);
+        try { return await callback({name}); }
+        finally { held.delete(name); }
+    }};
+    const stored = 'b'.repeat(32);
+    const first = client({stored, locks, navigationType: 'reload', load: false});
+    const child = client({stored, locks, navigationType: 'reload', load: false});
+    const pending = child.api.submit('task', 'clicked');
+    const [original, duplicate] = await Promise.all([first.api.pollArgs(), child.api.pollArgs()]);
+    assert.equal(JSON.parse(original).token, stored);
+    const owner = JSON.parse(duplicate).token;
+    assert.notEqual(owner, stored);
+    assert.equal((await pending)[0].split(':')[1], owner);
+});
+
+test('enabled idle polling slows down and a submit bypasses the idle deadline', () => {
+    const c = client();
+    const empty = () => c.api.pollFinished(JSON.stringify({...c.lastRequest(), ready: true, enabled: true, rows: [], busy: false}));
+    empty();
+    for (let i = 0; i < 80; i++) {
+        c.advance(750);
+        const previous = c.polls();
+        c.tick();
+        if (c.polls() > previous) empty();
+    }
+    assert.equal(c.polls(), 11);
+    c.api.submit('task', 'prompt');
+    c.runTimeouts(100);
+    assert.equal(c.polls(), 12);
 });
 
 test('startup submits three distinct jobs before the first status reply', () => {

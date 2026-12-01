@@ -1,6 +1,7 @@
 import sys
 import time
 import unittest
+import weakref
 from pathlib import Path
 from threading import Event, Thread, current_thread
 from unittest.mock import patch
@@ -19,6 +20,43 @@ def until(predicate, seconds=3):
 
 
 class QueueTests(unittest.TestCase):
+    def test_redelivery_copies_containers_and_releases_image_after_ack(self):
+        class Image:
+            already_saved_as = "generated.webp"
+
+        refs = []
+        def execute(job, queue):
+            image = Image()
+            refs.append(weakref.ref(image))
+            return ({"value": [(image, "caption")]},)
+
+        queue = self.make(execute)
+        job = queue.enqueue("image", "tab", [], None)
+        until(lambda: job.state == "done")
+        state, first = queue.snapshot("tab")
+        self.assertIs(first[0]["value"][0][0], refs[0]())
+        first[0]["value"].clear()
+        self.assertEqual(queue.snapshot("tab")[1][0]["value"], [(refs[0](), "caption")])
+        queue.snapshot("tab", state["result_seq"])
+        until(lambda: refs[0]() is None)
+
+    def test_abandoned_results_expire_without_another_request(self):
+        class Image:
+            pass
+
+        refs = []
+        def execute(job, queue):
+            image = Image()
+            refs.append(weakref.ref(image))
+            return [image]
+
+        queue = self.make(execute)
+        with patch("forge_generation_queue.queue.RESULT_TTL", 0.1):
+            job = queue.enqueue("abandoned", "tab", [], None)
+            until(lambda: job.state == "done")
+            until(lambda: refs[0]() is None)
+            self.assertFalse(queue.latest)
+
     def make(self, execute, interrupt=lambda job: None, limit=32):
         queue = GenerationQueue(execute, interrupt, limit)
         self.addCleanup(queue.close)
