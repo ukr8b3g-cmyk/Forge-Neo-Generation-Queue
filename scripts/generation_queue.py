@@ -8,10 +8,11 @@ from functools import wraps
 from pathlib import Path
 
 import gradio as gr
+from PIL import Image
 from modules import script_callbacks, shared
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from forge_generation_queue.queue import GenerationQueue
+from forge_generation_queue.queue import GalleryPreview, GenerationQueue
 from forge_generation_queue.i18n import translate
 from forge_generation_queue.snapshot import ReForgeJobSettings, install_job_settings
 
@@ -88,7 +89,24 @@ def owner_for(token, request):
     return (getattr(request, "username", None), token)
 
 
-def execute(job, engine):
+def protect_gallery(result, save_preview):
+    # Gradio 4 wraps the gallery in an update dict; Gradio 3 returns the list.
+    gallery = result[0]
+    items = gallery.get("value") if isinstance(gallery, dict) else gallery
+    if not isinstance(items, (list, tuple)):
+        return result
+
+    def protect(image):
+        if isinstance(image, Image.Image) and getattr(image, "already_saved_as", None):
+            return GalleryPreview(image, save_preview)
+        return image
+
+    protected = [(protect(item[0]), item[1]) if isinstance(item, (tuple, list)) and len(item) == 2
+                 else protect(item) for item in items]
+    return (dict(gallery, value=protected) if isinstance(gallery, dict) else protected, *result[1:])
+
+
+def execute(job, engine, save_preview):
     from modules import call_queue, progress, txt2img
     from modules_forge import main_thread
 
@@ -128,7 +146,7 @@ def execute(job, engine):
             if failure:
                 raise failure[0]
             progress.record_results(job.id, result)
-            return result
+            return protect_gallery(result, save_preview)
         finally:
             progress.finish_task(job.id)
             shared.state.end()
@@ -190,7 +208,14 @@ def install(demo, app):
     creator = getattr(txt2img, "txt2img_create_processing", None)
     parameters = list(inspect.signature(creator).parameters) if creator else []
     override_index = parameters.index("override_settings_texts") - 2 if "override_settings_texts" in parameters else None
-    manager = GenerationQueue(execute, interrupt)
+    gallery = candidates[0][0].outputs[0]
+
+    def save_preview(image):
+        if legacy_gradio:
+            return gallery.pil_to_temp_file(image, dir=gallery.DEFAULT_TEMP_DIR)
+        return gr.processing_utils.save_pil_to_cache(image, cache_dir=gallery.GRADIO_CACHE, format=gallery.format)
+
+    manager = GenerationQueue(lambda job, engine: execute(job, engine, save_preview), interrupt)
     engine = manager
 
     def route(original):

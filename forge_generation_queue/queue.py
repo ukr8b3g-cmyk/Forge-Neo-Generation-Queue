@@ -3,15 +3,39 @@
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass
-from threading import Condition, Thread
+from pathlib import Path
+from threading import Condition, Lock, Thread
 from time import monotonic
 
 ACTIVE = ("pending", "waiting", "running")
 RESULT_TTL = 30 * 60
 
 
+class GalleryPreview:
+    """Materialize a job-owned gallery value only when a client requests it."""
+
+    def __init__(self, image, save):
+        self.image = image
+        self.save = save
+        self.path = None
+        self.lock = Lock()
+
+    def for_display(self):
+        with self.lock:
+            if self.path is None or not Path(self.path).is_file():
+                # Pillow copies pixels and metadata without the host's mutable
+                # already_saved_as shortcut. Forge owns the resulting temp file.
+                preview = self.image.copy()
+                self.path = self.save(preview)
+                preview.already_saved_as = self.path
+                self.image = preview
+            return self.image
+
+
 def copy_result(value):
-    """Gradio edits output containers. Keep image objects and their saved paths."""
+    """Gradio edits output containers during postprocessing."""
+    if isinstance(value, GalleryPreview):
+        return value.for_display()
     if isinstance(value, dict):
         return {key: copy_result(item) for key, item in value.items()}
     if isinstance(value, list):

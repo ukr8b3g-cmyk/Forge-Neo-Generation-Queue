@@ -7,15 +7,31 @@
         byte => byte.toString(16).padStart(2, "0")).join("");
     const locks = window.navigator?.locks;
     const navigation = window.performance?.getEntriesByType?.("navigation")[0];
-    const newIdentity = () => {
-        token = uuid();
+    const setIdentity = id => {
+        token = id;
         try { sessionStorage.setItem("forge_generation_queue_client", token); } catch (_) {}
     };
+    const newIdentity = () => setIdentity(uuid());
     try {
         token = sessionStorage.getItem("forge_generation_queue_client");
     } catch (_) {}
-    // HTTP LAN pages lack Web Locks. Only reloads can safely adopt a copied ID there.
-    if (!/^[a-f0-9]{32}$/.test(token || "") || (!locks && navigation && navigation.type !== "reload")) newIdentity();
+    // History entries belong to this tab. A newly opened child can inherit
+    // sessionStorage, but does not inherit its opener's active history entry.
+    const traversal = navigation?.type === "back_forward";
+    const entryOwner = window.history?.state?.forgeGenerationQueueOwner;
+    if (!locks && traversal && /^[a-f0-9]{32}$/.test(entryOwner || "")) setIdentity(entryOwner);
+    const resuming = traversal || navigation?.type === "reload";
+    if (!/^[a-f0-9]{32}$/.test(token || "") || (!locks && navigation && !resuming)) newIdentity();
+    function rememberEntry() {
+        const history = window.history;
+        if (history) {
+            const state = history.state;
+            if (state != null && Object.prototype.toString.call(state) !== "[object Object]") return;
+            if (state?.forgeGenerationQueueOwner === token) return;
+            try { history.replaceState({...state, forgeGenerationQueueOwner: token}, ""); } catch (_) {}
+        }
+    }
+    if (!locks) rememberEntry();
     let identityReady = null;
     if (locks) {
         // Duplicated tabs can inherit sessionStorage and even their navigation history.
@@ -33,7 +49,8 @@
                 }));
             });
             claim().catch(() => {
-                if (navigation?.type !== "reload") newIdentity();
+                if (!resuming) newIdentity();
+                rememberEntry();
                 identityReady = null;
                 resolve();
             });

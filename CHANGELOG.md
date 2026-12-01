@@ -2,9 +2,10 @@
 
 ## Unreleased / 未リリース
 
-- Reuse saved gallery images on delivery and retry. Release acknowledged images and expire idle results.
+- Keep a private gallery preview on first delivery of an image with a reusable output filename. Retries reuse that preview even after another reservation overwrites the output. Release acknowledged images and expire idle results.
 - Isolate reservations in tabs opened from another tab, slow polling while idle, and show a startup diagnostic when the host event is unsupported.
-- 保存済み画像をギャラリーで再利用し、受信確認後や保持期限を過ぎた画像を解放します。別タブの予約を分け、待機中の通信を減らしました。非対応の生成イベントでは起動ログの確認を案内します。
+- 保存先が同じ予約でも、それぞれの生成画像を結果欄に表示します。表示用画像は初回受信時に作り、再送に使います。予約したタブではHTTP接続で「戻る」を使った場合も進捗・取消・結果受信を引き継ぎます。
+- 受信確認後や保持期限を過ぎた画像を解放し、待機中の通信を減らしました。非対応の生成イベントでは起動ログの確認を案内します。
 
 ## 0.4.1 — 2026-11-26
 

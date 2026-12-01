@@ -37,7 +37,7 @@ test('OFF native submit does not receive appended model inputs', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(result)), ['task(native)', 'prompt', 'model B', [], 'Automatic']);
 });
 
-function client({stored = null, storageDenied = false, navigationType = 'navigate', locks, nodes = {},
+function client({stored = null, storageDenied = false, navigationType = 'navigate', historyState = null, locks, nodes = {},
     options = {forge_generation_queue_enabled: true}, load = true} = {}) {
     let interval;
     let intervalMs;
@@ -57,6 +57,7 @@ function client({stored = null, storageDenied = false, navigationType = 'navigat
         Date: {now: () => clock},
         performance: {getEntriesByType: () => [{type: navigationType}]},
         navigator: {locks},
+        history: {state: historyState, replaceState(state) { this.state = state; }},
         addEventListener() {},
         opts: {...options},
         gradioApp: () => ({getElementById: id => nodes[id] || (id === 'fq_poll' ? {click() {
@@ -131,6 +132,18 @@ test('confirmed unavailable stops retries and leaves Generate native', () => {
     c.advance(30000); c.tick();
     assert.equal(c.polls(), 0);
     assert.equal(c.api.submit('task', 'prompt')[0], 'native');
+});
+
+test('HTTP history back restores the owner without giving it to an opener child', () => {
+    const a = client({historyState: {hostPage: 7}});
+    const token = a.lastRequest().token;
+    const returned = client({stored: token, navigationType: 'back_forward', historyState: a.context.history.state});
+    assert.equal(returned.lastRequest().token, token);
+    assert.equal(returned.context.history.state.hostPage, 7);
+    const child = client({stored: token, navigationType: 'navigate'});
+    assert.notEqual(child.lastRequest().token, token);
+    const revisited = client({stored: child.stored(), navigationType: 'back_forward', historyState: a.context.history.state});
+    assert.equal(revisited.stored(), token);
 });
 
 test('a copied reload identity must acquire its own lock before submitting or polling', async () => {

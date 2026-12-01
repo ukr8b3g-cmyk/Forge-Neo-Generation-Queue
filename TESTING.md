@@ -1,8 +1,10 @@
 # Testing
 
-The current portable suite has 15 Python tests and 33 Node tests. It covers image reuse on redelivery, release after acknowledgement or idle expiry, tab identity, unsupported startup replies and idle polling. The workflow runs both suites on pushes and pull requests.
+The current portable suite has 16 Python tests and 34 Node tests. It covers preview reuse after filename collisions, release after acknowledgement or idle expiry, tab identity and HTTP history traversal, unsupported startup replies and idle polling. The workflow runs both suites on pushes and pull requests.
 
-On the installed Gradio 4.40 (Forge Neo) and 3.41 (reForge), two deliveries of the same saved WebP returned the original file and created no temporary PNG. In isolated Chrome an opener child received its own ID, a reload restored the original tab's ID, and an incompatible event displayed the startup diagnostic without retries. With an empty enabled queue and immediate replies, 60 seconds of simulated time produced 11 polls.
+The installed Forge Neo and reForge galleries displayed the correct reservation after red and blue CPU images were saved to the same output path. A previously displayed red URL, a delayed first delivery and a repeated delivery all stayed red. Each received reservation used one private preview. Isolated Edge restored the same owner after an HTTP back navigation with the back-forward cache disabled, and a newly opened child received a different owner.
+
+In isolated Chrome an incompatible event displayed the startup diagnostic without retries. With an empty enabled queue and immediate replies, 60 seconds of simulated time produced 11 polls.
 
 A separate RTX 5060 Ti reForge model-loading check queued three copies of the same local SDXL checkpoint with the encoder set to None and the live selection set to Automatic. Applying and restoring settings took six native reload calls (27.6 seconds for the cold load, 7.8–9.7 seconds for each subsequent call). This measured model loading only. Each reservation releases Forge's shared GPU lock, so native callers can run between reservations and need the restored settings.
 

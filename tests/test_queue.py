@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import time
 import unittest
 import weakref
@@ -7,7 +8,7 @@ from threading import Event, Thread, current_thread
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from forge_generation_queue.queue import GenerationQueue
+from forge_generation_queue.queue import GalleryPreview, GenerationQueue
 
 
 def until(predicate, seconds=3):
@@ -20,6 +21,47 @@ def until(predicate, seconds=3):
 
 
 class QueueTests(unittest.TestCase):
+    def test_overwritten_gallery_file_cannot_change_delivered_or_retried_results(self):
+        class Image:
+            def __init__(self, color):
+                self.color = color
+
+            def copy(self):
+                return Image(self.color)
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            output = directory / "sample"
+            saves = []
+
+            def save(image):
+                self.assertFalse(hasattr(image, "already_saved_as"))
+                path = directory / str(len(saves))
+                path.write_text(image.color)
+                saves.append(path)
+                return str(path)
+
+            def execute(job, engine):
+                image = Image(job.args[0])
+                output.write_text(image.color)
+                image.already_saved_as = str(output)
+                return ({"value": [(GalleryPreview(image, save), job.owner)]}, job.args[0])
+
+            q = self.make(execute)
+            a = q.enqueue("a", "tab A", ["red"], None)
+            until(lambda: a.state == "done")
+            self.assertEqual(saves, [])
+            _, first = q.snapshot(a.owner)
+            path = Path(first[0]["value"][0][0].already_saved_as)
+            b = q.enqueue("b", "tab B", ["blue"], None)
+            until(lambda: b.state == "done")
+            for job, color in ((b, "blue"), (a, "red"), (b, "blue")):
+                _, result = q.snapshot(job.owner)
+                image, caption = result[0]["value"][0]
+                self.assertEqual((Path(image.already_saved_as).read_text(), caption, result[1]), (color, job.owner, color))
+            self.assertEqual((path.read_text(), output.read_text()), ("red", "blue"))
+            self.assertEqual(len(saves), 2)
+
     def test_redelivery_copies_containers_and_releases_image_after_ack(self):
         class Image:
             already_saved_as = "generated.webp"
