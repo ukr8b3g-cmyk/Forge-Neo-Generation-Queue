@@ -142,12 +142,20 @@ class JobSettings:
 
 class ReForgeJobSettings:
     model_options = ("sd_model_checkpoint", "sd_vae", "sd_text_encoder", "fp8_storage")
+    current_model_options = (
+        "sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_unet_dtype",
+        "sd_text_encoder_dtype", "sd_vae_dtype", "sd_unet_device",
+        "sd_text_encoder_device", "sd_vae_device",
+    )
 
-    def __init__(self, shared, sd_models, sd_vae, selection_keys):
+    def __init__(self, shared, sd_models, sd_vae, selection_keys, *, current_reforge=False):
         self.shared = shared
         self.models = sd_models
         self.vae = sd_vae
         self.selection_keys = selection_keys
+        self.current_reforge = current_reforge
+        if current_reforge:
+            self.model_options = self.current_model_options
         self.options = scoped_attribute(shared.opts, "data")
         self.styles = scoped_attribute(shared.prompt_styles, "styles")
 
@@ -180,10 +188,25 @@ class ReForgeJobSettings:
         live_vae = (live.sd_vae, live.sd_vae_overrides_per_model_preferences)
         custom_encoder = queued_encoder != live.sd_text_encoder
         custom_vae = queued_vae != live_vae
+        def cached_unet_dtype_changed(checkpoint, requested):
+            # Preserve the dev build's local precision fix, including when the
+            # native loader defers cache checks for incomplete multi-TE selection.
+            if not self.current_reforge:
+                return False
+            for model in self.models.model_data.loaded_sd_models:
+                if model.filename == checkpoint.filename:
+                    recorded = getattr(model, "weights_info", {}).get("selected")
+                    return recorded is not None and recorded != requested
+            return False
+
+        reload_dtype = cached_unet_dtype_changed(info, data.get("sd_unet_dtype"))
+        restore_live = self.current_reforge and (
+            custom_vae or any(data[key] != getattr(live, key) for key in self.model_options)
+        )
         option_token = self.options.set(data)
         style_token = self.styles.set(deepcopy(snapshot["styles"]))
         try:
-            model = self.models.reload_model_weights(info=info, forced_reload=custom_encoder)
+            model = self.models.reload_model_weights(info=info, forced_reload=custom_encoder or reload_dtype)
             if model is None:
                 raise RuntimeError(f"Could not load queued checkpoint: {info.title}")
             self.vae.reload_vae_weights(model)
@@ -191,7 +214,18 @@ class ReForgeJobSettings:
         finally:
             self.styles.reset(style_token)
             self.options.reset(option_token)
-            if custom_encoder or custom_vae:
+            if restore_live:
+                # Reload through reForge's normal model cache after leaving the
+                # scoped options. Do not write the queued selection to settings.
+                live_info = self.models.get_closet_checkpoint_match(live.sd_model_checkpoint)
+                if live_info is not None:
+                    restore_dtype = cached_unet_dtype_changed(live_info, live.sd_unet_dtype)
+                    restored = self.models.reload_model_weights(
+                        info=live_info, forced_reload=custom_encoder or restore_dtype,
+                    )
+                    if restored is not None:
+                        self.vae.reload_vae_weights(restored)
+            elif not self.current_reforge and (custom_encoder or custom_vae):
                 model_data = self.models.model_data
                 # A high-res pass can replace or evict the first-pass checkpoint.
                 cached = next((model for model in model_data.loaded_sd_models if model.filename == info.filename), None)

@@ -135,7 +135,8 @@ Each accepted job keeps its generation inputs, checkpoint selection, VAE / text 
 
 Version **0.3.0** was tested with these WebUI event interfaces:
 
-- **Forge Neo** `2900d5948a17ec993075fb810a695ce4f674bd0c` with Gradio **4.40.0**.
+- **Forge Neo / Forge Neo 2** (host 3c872320, Gradio 4.40.0): isolated queue integration without a GPU.
+- **reForge main / dev** (host 19e62237, Gradio 6.33.0): isolated queue integration. The maintainer also ran GPU generation on main before the dev precision-cache fix was integrated.
 - **reForge** `739b2e1d` with Gradio **3.41.2**. Changes on the Settings tab take effect for new reservations after **Apply settings**.
 
 If the txt2img event contract differs, the extension logs a warning and leaves the native Generate event unchanged.

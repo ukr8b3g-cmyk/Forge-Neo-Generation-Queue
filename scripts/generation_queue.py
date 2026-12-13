@@ -21,7 +21,10 @@ TOKEN = re.compile(r"^[a-f0-9]{32}$")
 ui = {}
 manager = None
 job_settings = None
-legacy_gradio = gr.__version__.split(".", 1)[0] == "3"
+gradio_major = gr.__version__.split(".", 1)[0]
+legacy_gradio = gradio_major == "3"
+reforge_gradio6 = gradio_major == "6"
+reforge_host = legacy_gradio or reforge_gradio6
 
 
 def settings():
@@ -106,13 +109,17 @@ def protect_gallery(result, save_preview):
     return (dict(gallery, value=protected) if isinstance(gallery, dict) else protected, *result[1:])
 
 
-def execute(job, engine, save_preview):
+def execute(job, engine, save_preview, output_count):
     from modules import call_queue, progress, txt2img
     from modules_forge import main_thread
 
     # Reuse the native GPU lock and native txt2img entry point. Keep ALL state
     # cleanup inside the lock so a following img2img/API job cannot be reset.
     with call_queue.queue_lock:
+        if reforge_gradio6:
+            from modules_forge import multigpu
+            multigpu.sync_thread_device()
+
         def begin():
             shared.state.begin(job=job.id)
             progress.start_task(job.id)
@@ -126,6 +133,8 @@ def execute(job, engine, save_preview):
                 # ContextVars must be activated ON Forge's generation thread,
                 # not on this FIFO worker (run_and_wait_result crosses threads).
                 def run():
+                    if reforge_gradio6:
+                        multigpu.sync_thread_device()
                     with job_settings.activate(job.settings):
                         return txt2img.txt2img_function(job.id, job.context, *job.args)
 
@@ -138,7 +147,7 @@ def execute(job, engine, save_preview):
                 raise
 
         try:
-            extra_outputs = [None, "", ""] if legacy_gradio else [None, None, "", ""]
+            extra_outputs = [None] * (output_count - 3) + ["", ""]
             result = call_queue.wrap_gradio_call_no_job(generate, extra_outputs=extra_outputs, add_stats=True)()
             # External Interrupt follows the same cancellation state as the row's ×.
             if shared.state.interrupted or shared.state.stopping_generation:
@@ -153,7 +162,7 @@ def execute(job, engine, save_preview):
             shared.state.skipped = False
             shared.state.interrupted = False
             shared.state.stopping_generation = False
-            if not legacy_gradio:
+            if not reforge_host:
                 from modules.ui import cleanup
                 cleanup()
 
@@ -178,25 +187,32 @@ def install(demo, app):
     candidates = [(fn, dep) for fn, dep in events if fn.fn is not None
                   and inspect.unwrap(fn.fn) is txt2img.txt2img]
     poll_events = [(fn, dep) for fn, dep in events if fn.fn is poll_pending]
-    output_count = 4 if legacy_gradio else 5
+    output_count = 4 if reforge_host else 5
+    reforge_outputs = ("txt2img_gallery", "generation_info_txt2img",
+                      "html_info_txt2img", "html_log_txt2img")
     # Fail closed if Forge changes the event contract. Do not guess input offsets
     # or replace unrelated functions (upscale/img2img/extensions remain untouched).
     if (not candidates or len(poll_events) != (2 if legacy_gradio else 1)
             or any(len(fn.outputs) != output_count or (dep["js"] if dep else fn.js) != "submit"
+                   or (reforge_gradio6 and tuple(getattr(block, "elem_id", None)
+                       for block in fn.outputs) != reforge_outputs)
                    for fn, dep in candidates)):
         print("[Generation Queue] Unsupported txt2img event contract; native Generate unchanged.")
         ui["unavailable"] = True
         return
     components = {getattr(block, "elem_id", None): block for block in demo.blocks.values()}
-    if legacy_gradio:
+    if reforge_host:
         from modules import sd_vae
         # Quicksettings apply on change. Values on the Settings tab are drafts
         # until Apply; capture those from server options instead.
         quicksettings = shared.opts.quicksettings_list if not shared.cmd_opts.freeze_settings else ()
-        selection_keys = tuple(key for key in ReForgeJobSettings.model_options
+        keys = (ReForgeJobSettings.current_model_options if reforge_gradio6
+                else ReForgeJobSettings.model_options)
+        selection_keys = tuple(key for key in keys
                                if key in quicksettings and f"setting_{key}" in components)
         model_ids = tuple(f"setting_{key}" for key in selection_keys)
-        job_settings = ReForgeJobSettings(shared, sd_models, sd_vae, selection_keys)
+        job_settings = ReForgeJobSettings(shared, sd_models, sd_vae, selection_keys,
+                                          current_reforge=reforge_gradio6)
     else:
         model_ids = ("setting_sd_model_checkpoint", "setting_sd_modules", "forge_ui_dtype")
         if any(key not in components for key in model_ids):
@@ -209,13 +225,25 @@ def install(demo, app):
     parameters = list(inspect.signature(creator).parameters) if creator else []
     override_index = parameters.index("override_settings_texts") - 2 if "override_settings_texts" in parameters else None
     gallery = candidates[0][0].outputs[0]
+    media_outputs = None
+    media_components = []
+    if reforge_gradio6:
+        # reForge's native follow-up reads result metadata to expose video/audio.
+        # Queued results arrive through poll(), not the native submission reply.
+        from modules import ui_common
+        media_components = [components.get(key) for key in ("txt2img_video", "txt2img_audio")]
+        if all(component is not None for component in media_components):
+            media_outputs = ui_common.media_outputs
+        else:
+            media_components = []
+    poll_count = output_count + len(media_components)
 
     def save_preview(image):
         if legacy_gradio:
             return gallery.pil_to_temp_file(image, dir=gallery.DEFAULT_TEMP_DIR)
         return gr.processing_utils.save_pil_to_cache(image, cache_dir=gallery.GRADIO_CACHE, format=gallery.format)
 
-    manager = GenerationQueue(lambda job, engine: execute(job, engine, save_preview), interrupt)
+    manager = GenerationQueue(lambda job, engine: execute(job, engine, save_preview, output_count), interrupt)
     engine = manager
 
     def route(original):
@@ -265,14 +293,17 @@ def install(demo, app):
             state.update(enabled=bool(getattr(shared.opts, OPTION, False)),
                          command_id=data.get("command_id"), poll_id=data.get("poll_id"), message=translate(message),
                          ready=True, supports_result_wait=True)
-            return (json.dumps(state, ensure_ascii=False), *(result if result is not None else
-                    [gr.skip() for _ in range(output_count)]))
+            if result is None:
+                result = [gr.skip() for _ in range(poll_count)]
+            elif media_outputs is not None:
+                result = (*result, *media_outputs(result[1]))
+            return (json.dumps(state, ensure_ascii=False), *result)
         except (ValueError, TypeError, AttributeError) as exc:
-            return (json.dumps(dict(ready=True, message=translate(str(exc)))), *[gr.skip() for _ in range(output_count)])
+            return (json.dumps(dict(ready=True, message=translate(str(exc)))), *[gr.skip() for _ in range(poll_count)])
 
     for fn, dep in poll_events:
         fn.fn = poll
-        fn.outputs = [ui["status"], *candidates[0][0].outputs]
+        fn.outputs = [ui["status"], *candidates[0][0].outputs, *media_components]
         if dep is not None:
             dep["outputs"] = [block._id for block in fn.outputs]
     for fn, dep in candidates:
@@ -284,13 +315,17 @@ def install(demo, app):
             dep["js"] = (
                 f"(...args) => window.forgeGenerationQueue.submitWithSelection({input_count}, {len(model_ids)}, args)")
             continue
-        fn.js = f"(...args) => window.forgeGenerationQueue.submitSnapshot({input_count}, ...args)"
+        if reforge_gradio6:
+            fn.js = (f"(...args) => window.forgeGenerationQueue.submitWithSelection("
+                     f"{input_count}, {len(model_ids)}, args)")
+        else:
+            fn.js = f"(...args) => window.forgeGenerationQueue.submitSnapshot({input_count}, ...args)"
         fn.trigger_mode = "multiple"
         fn.concurrency_limit = 1
         fn.concurrency_id = "forge_generation_queue_submit"
     # Native .then(cleanup) must not unload a previous OOM's model while an
     # accepted reservation is starting. The worker runs cleanup under the lock.
-    if not legacy_gradio:
+    if not reforge_host:
         from modules.ui import cleanup
         candidate_ids = {fn._id for fn, _ in candidates}
         for fn in demo.fns.values():

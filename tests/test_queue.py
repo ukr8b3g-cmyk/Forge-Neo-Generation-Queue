@@ -447,5 +447,62 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(q.worker.is_alive())
 
 
+
+class ReForgePrecisionTests(unittest.TestCase):
+    def test_same_checkpoint_restores_precision_after_failure(self):
+        from types import SimpleNamespace
+        from forge_generation_queue.snapshot import ReForgeJobSettings
+
+        class Options:
+            def __init__(self, data):
+                self.data = data
+            def __getattr__(self, key):
+                if key in self.data:
+                    return self.data[key]
+                raise AttributeError(key)
+            def save(self):
+                raise AssertionError("Queued options must not be saved")
+
+        class Styles:
+            styles = {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            filename = str(Path(directory) / "checkpoint.safetensors")
+            Path(filename).touch()
+            info = SimpleNamespace(filename=filename, title="Test model")
+            cache = SimpleNamespace(filename=filename, weights_info={"selected": "Automatic"})
+            data = dict.fromkeys(ReForgeJobSettings.current_model_options, "Automatic")
+            data.update(sd_model_checkpoint=info.title, sd_vae_overrides_per_model_preferences=True)
+            shared = SimpleNamespace(opts=Options(data), prompt_styles=Styles())
+            calls = []
+            def reload(*, info, forced_reload):
+                requested = shared.opts.sd_unet_dtype
+                calls.append((requested, forced_reload))
+                if forced_reload:
+                    cache.weights_info["selected"] = requested
+                return cache
+
+            models = SimpleNamespace(
+                checkpoint_aliases={info.title: info},
+                get_closet_checkpoint_match={info.title: info}.get,
+                reload_model_weights=reload,
+                model_data=SimpleNamespace(loaded_sd_models=[cache]),
+            )
+            vae = SimpleNamespace(reload_vae_weights=lambda model: None)
+            settings = ReForgeJobSettings(shared, models, vae, (), current_reforge=True)
+            snap = settings.capture((), {"sd_unet_dtype": "float16"})
+            with self.assertRaisesRegex(RuntimeError, "generation failed"):
+                with settings.activate(snap):
+                    self.assertEqual(shared.opts.sd_unet_dtype, "float16")
+                    self.assertEqual(cache.weights_info["selected"], "float16")
+                    raise RuntimeError("generation failed")
+            self.assertEqual(shared.opts.sd_unet_dtype, "Automatic")
+            self.assertEqual(cache.weights_info["selected"], "Automatic")
+            self.assertEqual(calls, [("float16", True), ("Automatic", True)])
+            with settings.activate(settings.capture(())):
+                self.assertEqual(cache.weights_info["selected"], "Automatic")
+            self.assertEqual(calls[-1], ("Automatic", False))
+
+
 if __name__ == "__main__":
     unittest.main()
