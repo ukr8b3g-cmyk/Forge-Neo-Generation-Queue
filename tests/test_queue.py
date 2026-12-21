@@ -490,6 +490,20 @@ class ReForgePrecisionTests(unittest.TestCase):
             )
             vae = SimpleNamespace(reload_vae_weights=lambda model: None)
             settings = ReForgeJobSettings(shared, models, vae, (), current_reforge=True)
+            from unittest.mock import Mock, patch
+            import sys
+
+            native = Mock(return_value="TE: selected")
+            modules = SimpleNamespace(sd_text_encoder=SimpleNamespace(from_ui_value=native))
+            pinned = ReForgeJobSettings(shared, models, vae, ("sd_text_encoder",), current_reforge=True)
+            with patch.dict(sys.modules, {"modules": modules}):
+                selected = ["TE: selected"]
+                self.assertEqual(pinned.capture((selected,))["options"]["sd_text_encoder"],
+                                 "TE: selected")
+                native.assert_called_once_with(selected, previous="Automatic")
+                self.assertEqual(pinned.capture((selected,), {"sd_text_encoder": "None"})
+                                 ["options"]["sd_text_encoder"], "None")
+                self.assertEqual(shared.opts.sd_text_encoder, "Automatic")
             snap = settings.capture((), {"sd_unet_dtype": "float16"})
             with self.assertRaisesRegex(RuntimeError, "generation failed"):
                 with settings.activate(snap):

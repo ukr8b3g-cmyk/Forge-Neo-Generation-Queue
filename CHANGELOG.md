@@ -1,6 +1,9 @@
 # Changelog / 変更履歴
 
-## Unreleased / 未リリース
+## 0.4.2 — 2026-12-21
+
+- Normalize pinned Text Encoder selections in the reForge Gradio 6 queue using the host's native conversion. Forge Neo routing is unchanged.
+- reForge（Gradio 6）で Text Encoder をピン留めした際の生成予約エラーを修正。Forge Neo の生成経路は変更していません。
 
 - Keep a private gallery preview on first delivery of an image with a reusable output filename. Retries reuse that preview even after another reservation overwrites the output. Release acknowledged images and expire idle results.
 - Isolate reservations in tabs opened from another tab, slow polling while idle, and show a startup diagnostic when the host event is unsupported.

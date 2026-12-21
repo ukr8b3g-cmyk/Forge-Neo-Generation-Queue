@@ -167,6 +167,13 @@ class ReForgeJobSettings:
         for name in self.model_options:
             if name in (overrides or {}):
                 data[name] = overrides[name]
+        if self.current_reforge and isinstance(data["sd_text_encoder"], (list, tuple)):
+            from modules import sd_text_encoder
+
+            # The pinned DropdownMulti supplies a list; reForge stores a canonical string.
+            data["sd_text_encoder"] = sd_text_encoder.from_ui_value(
+                data["sd_text_encoder"], previous=self.shared.opts.sd_text_encoder,
+            )
         checkpoint = data["sd_model_checkpoint"]
         info = self.models.checkpoint_aliases.get(checkpoint)
         if info is None:
